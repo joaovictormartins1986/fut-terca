@@ -13,7 +13,7 @@ jobs:
           URL: https://nxgkohbvzijspdznvsbh.supabase.co
           KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im54Z2tvaGJ2emlqc3Bkem52c2JoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ4Mzg0MDQsImV4cCI6MjExMDQxNDQwNH0.V_Ybp7Nk6nTtIT_cFZR76B_CXckWMG9RBEQfJXQ5oMA
         run: |
-          # consulta real ao banco: função tem_acesso() (responde false para visitante, sem expor dados)
+          # consulta real ao banco (o Postgres responde; para visitante sem login a resposta é 'permissão negada', o que já conta como atividade)
           code=$(curl -s -o /tmp/r -w '%{http_code}' -X POST "$URL/rest/v1/rpc/tem_acesso" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{}')
           echo "banco: HTTP $code - $(cat /tmp/r)"
-          if [ "$code" != "200" ]; then echo "::error::Banco não respondeu ($code). Pode estar pausado - reative em supabase.com/dashboard"; exit 1; fi
+          if [ "$code" != "200" ] && ! grep -q 42501 /tmp/r; then echo "::error::Banco não respondeu ($code). Pode estar pausado - reative em supabase.com/dashboard"; exit 1; fi
