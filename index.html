@@ -76,6 +76,7 @@ nav button.on{color:var(--ac)}
 .pay.ok{background:var(--ac2);border-color:var(--ac2);color:#dfffee}
 .pay.ok{width:120px}
 .pays{display:flex;gap:4px;flex:none}
+.pay.ausbox{display:inline-flex;align-items:center;justify-content:center;background:#3a3f3d;border-color:#555c59;color:#9aa19e;opacity:.6;letter-spacing:.08em;cursor:default}
 .fech{display:grid;grid-template-columns:1fr auto;gap:6px 12px;font-size:14.5px;align-items:center}
 .fech .v{font-family:"Barlow Condensed";font-size:21px;font-weight:700;text-align:right}
 .fech .big{font-size:30px;color:var(--ac)}
@@ -297,8 +298,8 @@ label.f{display:flex;flex-direction:column;gap:4px;font-size:12.5px;color:var(--
 /* caixa alta em botões, títulos e subtítulos */
 .btn,.pay,.seg button,nav button,.card h2,.mbox h3,.sect,.ql,.stat .l,.th,.tn{text-transform:uppercase}
 .btn,.pay,.seg button{letter-spacing:.3px}
-.pays .pay{width:70px;min-width:0;padding-left:4px;padding-right:4px}.pays .pay.ok{width:144px}
-@media (max-width:620px){ .pays .pay{width:66px} .pays .pay.ok{width:136px} }
+.pays .pay{width:70px;min-width:0;padding-left:4px;padding-right:4px}.pays .pay.ok,.pays .pay.ausbox{width:144px}
+@media (max-width:620px){ .pays .pay{width:66px} .pays .pay.ok,.pays .pay.ausbox{width:136px} }
 .dghost{position:fixed;z-index:999;pointer-events:none;transform:translate(-50%,-130%);background:var(--ac);color:#06140d;font-weight:800;padding:10px 16px;border-radius:12px;box-shadow:0 10px 28px rgba(0,0,0,.55);white-space:nowrap;font-size:16px}
 .dsrc{opacity:.35}
 .dtgt{outline:3px solid var(--ac)!important;outline-offset:2px}
@@ -542,7 +543,9 @@ const isGol = id => !!S.players[id]?.goleiro;
 const mesDe = date => S.meses[(date || '').slice(0,7)];
 const cobertoMensal = (date, id) => { const M = mesDe(date); return !!(M && (M.mens||[]).includes(id) && (M.datas||[]).includes(date)); };
 const isMensal = (date, id) => { const M = mesDe(date); return M ? (M.mens||[]).includes(id) : !!S.players[id]?.mensalista; };
-const dueOf = (d, id) => (d.dev && id in d.dev) ? (Number(d.dev[id]) || 0) : isGol(id) ? 0 : cobertoMensal(d.data, id) ? 0 : (d.presentes || []).includes(id) ? (Number(d.valor) || 0) : 0;
+// ausente: estava na lista mas não foi (não chegou). Quem saiu durante o jogo continua pagando.
+const ausente = (d, id) => !!(d && (d.aus||{})[id] && !(d.saiuJ||{})[id]);
+const dueOf = (d, id) => (d.dev && id in d.dev) ? (Number(d.dev[id]) || 0) : isGol(id) ? 0 : cobertoMensal(d.data, id) ? 0 : ausente(d, id) ? 0 : (d.presentes || []).includes(id) ? (Number(d.valor) || 0) : 0;
 const partsOf = d => [...new Set([...(d.presentes || []), ...Object.keys(d.dev || {}), ...Object.keys(d.pag || {})])];
 const isPaid = (d, id) => paidOf(d,id) >= dueOf(d,id) - 0.009;
 const formaOf = (d, id) => ((d.forma || {})[id]) || 'pix';
@@ -1073,14 +1076,16 @@ function vCal(){
   </div>`;
 }
 function vPag(d){
-  const lista = (d?.presentes || []).filter(id => !isGol(id)).sort((a,b) => pname(a).localeCompare(pname(b),'pt-BR'));
+  const lista = (d?.presentes || []).filter(id => !isGol(id)).sort((a,b) => (ausente(d,a) && !paidOf(d,a)) - (ausente(d,b) && !paidOf(d,b)) || pname(a).localeCompare(pname(b),'pt-BR'));
   const gols = (d?.presentes || []).filter(isGol);
   if (!lista.length) return `<div class="card"><h2>Pagamentos — ${fdate(ui.date)}</h2><p class="mu sm">Ninguém marcado como presente neste dia. Marque a presença na aba <b>Lista</b>.</p></div>`;
-  const pagos = lista.filter(id => isPaid(d,id)).length, f = fechamento(d);
+  const devem = lista.filter(id => !(ausente(d,id) && !paidOf(d,id))), pagos = devem.filter(id => isPaid(d,id)).length, f = fechamento(d);
   return `<div class="card">
-    <h2>Pagamentos — ${fdate(ui.date)} <span class="sp sm mu" style="font-family:Inter;text-transform:none;font-weight:500">${pagos}/${lista.length} pagos</span></h2>
+    <h2>Pagamentos — ${fdate(ui.date)} <span class="sp sm mu" style="font-family:Inter;text-transform:none;font-weight:500">${pagos}/${devem.length} pagos${devem.length < lista.length ? ` · ${lista.length - devem.length} ausente${lista.length - devem.length > 1 ? 's' : ''}` : ''}</span></h2>
     <div class="stats" style="margin-bottom:10px"><div class="stat"><div class="l">Pix</div><div class="v">${brl(f.pix)}</div></div><div class="stat"><div class="l">Balcão</div><div class="v">${brl(f.balcao)}</div></div></div>
-    <div class="plist">${lista.map(id => { const ok = isPaid(d,id); return `<div class="prow inl">
+    <div class="plist">${lista.map(id => { const ok = isPaid(d,id);
+      if (ausente(d,id) && !paidOf(d,id)) return `<div class="prow inl"><span class="nm" style="opacity:.5">${esc(pname(id))}</span><div class="pays"><span class="pay ausbox">AUSENTE</span></div></div>`;
+      return `<div class="prow inl">
       <span class="nm">${esc(pname(id))}${isMensal(d.data,id) ? ' <span class="mtag">M</span>' : ''}</span>
       ${cobertoMensal(d.data, id) ? '<span class="chip" style="margin-left:auto">Mensalista</span>' : `<div class="pays">${ok ? `<button class="pay ok ${formaOf(d,id)==='balcao'?'bal':''}" data-a="unpay" data-id="${id}">✓ ${({balcao:'Balcão', dinheiro:'Dinheiro'})[formaOf(d,id)] || 'Pix'}</button>`
         : `<button class="pay" data-a="pay" data-id="${id}" data-f="pix">Pix</button><button class="pay" data-a="pay" data-id="${id}" data-f="balcao">Balcão</button>`}</div>`}</div>`; }).join('')}</div>
@@ -1186,7 +1191,7 @@ function vCaixaBase(){
     <h2>Dias de jogo</h2>
     ${days.length ? `<div class="tbl"><table><tr><th>Dia</th><th class="r">Pres.</th><th class="r">Pix</th><th class="r">Balcão</th><th class="r">Pix dono</th><th class="r">Resultado</th></tr>
     ${days.map(x => { const f = fechamento(x); const res = f.pix + f.balcao - f.custo;
-      return `<tr><td><button class="btn sm" data-a="goday" data-d="${x.data}">${fdate(x.data)}</button></td><td class="r">${x.presentes.length}${x.obs ? ' <span title="a revisar" style="color:var(--warn)">⚠</span>' : ''}</td><td class="r">${brl(f.pix)}</td><td class="r">${brl(f.balcao)}</td><td class="r">${brl(f.pixDono)} ${x.donoPago ? '<span class="pos">✓</span>' : f.pixDono > 0 ? '<span style="color:var(--warn)" title="pendente">•</span>' : ''}</td><td class="r ${res>=0?'pos':'neg'}">${brl(res)}</td></tr>`; }).join('')}
+      return `<tr><td><button class="btn sm" data-a="goday" data-d="${x.data}">${fdate(x.data)}</button></td><td class="r">${x.presentes.filter(id => !ausente(x,id)).length}${x.obs ? ' <span title="a revisar" style="color:var(--warn)">⚠</span>' : ''}</td><td class="r">${brl(f.pix)}</td><td class="r">${brl(f.balcao)}</td><td class="r">${brl(f.pixDono)} ${x.donoPago ? '<span class="pos">✓</span>' : f.pixDono > 0 ? '<span style="color:var(--warn)" title="pendente">•</span>' : ''}</td><td class="r ${res>=0?'pos':'neg'}">${brl(res)}</td></tr>`; }).join('')}
     </table></div>` : '<p class="mu">Nenhum dia registrado.</p>'}
   </div>`;
 }
@@ -1197,7 +1202,7 @@ function monthData(m){
   const rows = {};
   for (const d of days) for (const id of partsOf(d)){
     const r = rows[id] ||= {pres:0, devido:0, pago:0};
-    if ((d.presentes||[]).includes(id)) r.pres++; r.devido += dueOf(d,id); r.pago += paidOf(d,id);
+    if ((d.presentes||[]).includes(id) && !ausente(d,id)) r.pres++; r.devido += dueOf(d,id); r.pago += paidOf(d,id);
   }
   const Mm = S.meses[m]; let mensal = 0;
   if (Mm) for (const id of Mm.mens||[]){ const r = rows[id] ||= {pres:0, devido:0, pago:0}; r.devido += Number(Mm.valor)||0; const pg = Number((Mm.pag||{})[id])||0; r.pago += pg; mensal += pg; }
