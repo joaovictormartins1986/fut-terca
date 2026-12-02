@@ -13,8 +13,7 @@ jobs:
           URL: https://nxgkohbvzijspdznvsbh.supabase.co
           KEY: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im54Z2tvaGJ2emlqc3Bkem52c2JoIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ4Mzg0MDQsImV4cCI6MjExMDQxNDQwNH0.V_Ybp7Nk6nTtIT_cFZR76B_CXckWMG9RBEQfJXQ5oMA
         run: |
-          for t in docs docs_quinta; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' "$URL/rest/v1/$t?select=path&limit=1" -H "apikey: $KEY" -H "Authorization: Bearer $KEY")
-            echo "$t: HTTP $code"
-            if [ "$code" != "200" ]; then echo "::error::Banco não respondeu ($t: $code). Pode estar pausado - reative em supabase.com/dashboard"; exit 1; fi
-          done
+          # consulta real ao banco: função tem_acesso() (responde false para visitante, sem expor dados)
+          code=$(curl -s -o /tmp/r -w '%{http_code}' -X POST "$URL/rest/v1/rpc/tem_acesso" -H "apikey: $KEY" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" -d '{}')
+          echo "banco: HTTP $code - $(cat /tmp/r)"
+          if [ "$code" != "200" ]; then echo "::error::Banco não respondeu ($code). Pode estar pausado - reative em supabase.com/dashboard"; exit 1; fi
