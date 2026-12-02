@@ -441,14 +441,47 @@ function save(path, data){            // data === null → apaga
   pend[path] = { data: data === null ? null : clone(data), t: setTimeout(() => flush(path), 400) };
 }
 function flushAll(){ Object.keys(pend).forEach(p => { clearTimeout(pend[p].t); flush(p); }); }
+// ---- sincronização segura entre aparelhos ----
+// BASE[path] = última versão do servidor que este aparelho conhece. Ao salvar, se o servidor mudou
+// nesse meio tempo (outro aparelho), mescla campo a campo: só sobrescreve o que ESTE aparelho alterou.
+const BASE = {};
+const tsn = t => { const n = Date.parse(String(t || '').replace(/(\.\d{3})\d+/, '$1')); return isNaN(n) ? 0 : n; };
+const stab = v => Array.isArray(v) ? '[' + v.map(stab).join(',') + ']' : (v && typeof v === 'object') ? '{' + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ':' + stab(v[k])).join(',') + '}' : JSON.stringify(v);
+const same = (a, b) => stab(a) === stab(b);
+const isObj = v => v && typeof v === 'object' && !Array.isArray(v);
+function merge3(base, mine, theirs){
+  if (same(mine, base)) return theirs;
+  if (same(theirs, base) || same(mine, theirs)) return mine;
+  if (isObj(base) && isObj(mine) && isObj(theirs)){
+    const out = {};
+    for (const k of new Set([...Object.keys(base), ...Object.keys(mine), ...Object.keys(theirs)])){
+      const v = merge3(base[k], mine[k], theirs[k]); if (v !== undefined) out[k] = v;
+    }
+    return out;
+  }
+  if (base === undefined && isObj(mine) && isObj(theirs)) return merge3({}, mine, theirs);
+  return mine;   // os dois mudaram o mesmo campo: vale a edição deste aparelho
+}
 function flush(path){
   const p = pend[path]; if (!p) return;
   chain[path] = (chain[path] || Promise.resolve()).then(async () => {
     const run = async () => {
-      const r = p.data === null
-        ? await sb.from('docs').delete().eq('path', path)
-        : await sb.from('docs').upsert({ path, col: path.split('/')[0], data: p.data, updated_at: new Date().toISOString() });
+      if (p.data === null){ const r = await sb.from('docs').delete().eq('path', path); if (r.error) throw r.error; delete BASE[path]; return; }
+      let data = p.data;
+      const cur = await sb.from('docs').select('data,updated_at').eq('path', path).maybeSingle();
+      if (cur.error) throw cur.error;
+      const b = BASE[path];
+      if (cur.data && (!b || tsn(cur.data.updated_at) !== tsn(b.ts))) data = merge3(b ? b.data : {}, p.data, cur.data.data);
+      const ts = new Date().toISOString();
+      const r = await sb.from('docs').upsert({ path, col: path.split('/')[0], data, updated_at: ts });
       if (r.error) throw r.error;
+      BASE[path] = { data: clone(data), ts };
+      if (!same(data, p.data)){          // trouxe mudanças de outro aparelho: atualiza a tela sem perder edições mais novas daqui
+        const [col, id] = path.split('/');
+        if (col === 'fut'){ if (id === 'config') S.config = {...DEF, ...merge3(p.data, S.config, data)}; }
+        else if (COLS[col]){ S[col][id] = merge3(p.data, S[col][id], data); if (pend[path] && pend[path] !== p && pend[path].data) pend[path].data = clone(S[col][id]); }
+        lsSave(); softRender();
+      }
     };
     try { await run(); setSync('ok','sincronizado'); }
     catch(e){ await sleep(800 + Math.random()*900); try{ await run(); setSync('ok','sincronizado'); }catch(e2){ writeFail(e2); } }
@@ -465,24 +498,27 @@ window.addEventListener('pagehide', flushAll);
 
 function setSync(cls, txt){ const el = $('#sync'); el.className = 'sync ' + cls; el.querySelector('span').textContent = txt; }
 
-function applyDoc(path, data){
-  if (pend[path]) return;                 // edição local ainda não enviada vence
+function applyDoc(path, data, ts){
+  if (pend[path]) return;                 // edição local ainda não enviada: a mescla acontece ao salvar
+  if (data === null) delete BASE[path]; else BASE[path] = { data: clone(data), ts };
   const [col, id] = path.split('/');
   if (col === 'fut'){ if (id === 'config') S.config = {...DEF, ...(data || {})}; return; }
   if (!COLS[col]) return;
-  if (data === null) delete S[col][id]; else S[col][id] = data;
+  if (data === null) delete S[col][id]; else S[col][id] = clone(data);
 }
 async function loadAll(){
-  const { data, error } = await sb.from('docs').select('path,data');
+  const { data, error } = await sb.from('docs').select('path,data,updated_at');
   if (error) throw error;
+  const keep = Object.keys(pend).filter(k => pend[k] && pend[k].data);
   S.players = {}; S.days = {}; S.ledger = {}; S.meses = {}; S.config = {...DEF};
-  for (const r of data) applyDoc(r.path, r.data);
+  for (const k of keep){ const [col, id] = k.split('/'); if (col === 'fut'){ if (id === 'config') S.config = {...DEF, ...clone(pend[k].data)}; } else if (COLS[col]) S[col][id] = clone(pend[k].data); }
+  for (const r of data) applyDoc(r.path, r.data, r.updated_at);
   lsSave();
 }
 function subscribe(){
   if (rtChan) sb.removeChannel(rtChan);
   rtChan = sb.channel('docs-rt').on('postgres_changes', { event:'*', schema:'public', table:'docs' }, ev => {
-    if (ev.eventType === 'DELETE') applyDoc(ev.old.path, null); else applyDoc(ev.new.path, ev.new.data);
+    if (ev.eventType === 'DELETE') applyDoc(ev.old.path, null); else applyDoc(ev.new.path, ev.new.data, ev.new.updated_at);
     lsSave(); softRender();
   }).subscribe(st => { if (st === 'SUBSCRIBED') setSync('ok','sincronizado'); else if (st === 'CHANNEL_ERROR' || st === 'TIMED_OUT') setSync('err','reconectando…'); });
 }
@@ -522,7 +558,12 @@ async function init(){
   if (!data.session){ loginView(); return; }
   if (!started){ started = true; startData(); }
 }
-window.addEventListener('online', () => { if (db) loadAll().then(() => { setSync('ok','sincronizado'); softRender(); }).catch(()=>{}); });
+let resyncT = 0;
+function resync(){ if (!db || Date.now() - resyncT < 3000) return; resyncT = Date.now();
+  loadAll().then(() => { setSync('ok','sincronizado'); softRender(); subscribe(); }).catch(()=>{}); }
+window.addEventListener('online', resync);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) resync(); });
+window.addEventListener('pageshow', e => { if (e.persisted) resync(); });
 
 /* ================= helpers de dados ================= */
 function getDay(date, create){
